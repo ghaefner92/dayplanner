@@ -1,0 +1,73 @@
+name: Test DYCONET Docker
+
+on:
+  push:
+    branches:
+      - dyconet-real-wrapper
+  pull_request:
+    paths:
+      - "services/dyconet/**"
+      - ".github/workflows/test-dyconet-docker.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-test-dyconet:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build DYCONET Docker image
+        run: docker build -t dyconet-test ./services/dyconet
+
+      - name: Run DYCONET container
+        run: |
+          docker run -d --name dyconet-test-container -p 5000:5000 dyconet-test
+          sleep 20
+
+      - name: Test health endpoint
+        run: curl -f http://localhost:5000/health
+
+      - name: Test DYCONET API endpoint
+        run: |
+          curl -f -X POST http://localhost:5000/api/dyconet \
+            -H "Content-Type: application/json" \
+            -d '{
+              "needs": {
+                "pro_env": 0.7,
+                "physical": 0.3,
+                "privacy": 0.3,
+                "autonomy": 0.0,
+                "cost": 0.3,
+                "speed": 0.9,
+                "safety": 0.8,
+                "comfort": 0.2
+              },
+              "valences": {
+                "car": 0.15,
+                "bike": 0.15,
+                "pt": 0.15,
+                "walk": 0.55
+              },
+              "stressors": {
+                "rain": 0,
+                "crowding": 0.7,
+                "darkness": 0.7,
+                "traffic": 0.7,
+                "temperature": 0
+              },
+              "tolerances": {
+                "rain": 0.1,
+                "crowding": 0.1,
+                "darkness": 0.1,
+                "traffic": 0.1,
+                "temperature": 0.1
+              }
+            }' | tee response.json
+
+          grep -q "cognitive_passport" response.json
+
+      - name: Show container logs
+        if: always()
+        run: docker logs dyconet-test-container
