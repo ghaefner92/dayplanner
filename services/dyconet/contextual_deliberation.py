@@ -30,6 +30,10 @@ from orion_context import (
 )
 from passport_v2 import build_cognitive_passport as build_base_passport
 from profile_update import _reconstruct_questionnaire
+from adaptive_profile_update import (
+    AdaptiveProfileUpdateError,
+    reconstruct_adaptive_participant,
+)
 from route_context import CandidateRouteInput, ContextObservation, RouteContext
 from route_context_adapter import NORMALIZATION_VERSION, RouteContextAdapter
 from xai_diagnostics import ambiguity_state, build_xai_diagnostics
@@ -111,8 +115,54 @@ class ContextualDeliberationRequest:
         if data.get("participant") is not None:
             participant = parse_participant_input(data["participant"])
         elif passport_value is not None:
-            root = passport_value.get("cognitive_passport", passport_value) if isinstance(passport_value, Mapping) else passport_value
-            participant = parse_participant_input(_reconstruct_questionnaire(root))
+            root = (
+                passport_value.get(
+                    "cognitive_passport",
+                    passport_value,
+                )
+                if isinstance(
+                    passport_value,
+                    Mapping,
+                )
+                else passport_value
+            )
+
+            if (
+                isinstance(
+                    root,
+                    Mapping,
+                )
+                and "adaptive_passport"
+                in root
+            ):
+                if not isinstance(
+                    root.get(
+                        "adaptive_passport"
+                    ),
+                    Mapping,
+                ):
+                    raise ContextualDeliberationError(
+                        "adaptive_passport must be a JSON object"
+                    )
+
+                try:
+                    participant = (
+                        reconstruct_adaptive_participant(
+                            root
+                        )
+                    )
+                except AdaptiveProfileUpdateError as exc:
+                    raise ContextualDeliberationError(
+                        "invalid Adaptive Cognitive Passport: "
+                        + str(exc)
+                    ) from exc
+
+            else:
+                participant = parse_participant_input(
+                    _reconstruct_questionnaire(
+                        root
+                    )
+                )
         else:
             raise ContextualDeliberationError("participant or cognitive_passport is required")
 

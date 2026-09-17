@@ -1,4 +1,4 @@
-﻿"""Longitudinal explicit updates for Adaptive Cognitive Passport v1.
+"""Longitudinal explicit updates for Adaptive Cognitive Passport v1.
 
 This module never infers a profile update from behavior, routes, context, HOTCO,
 or an LLM.
@@ -577,6 +577,297 @@ def _tolerances_from_passport(
 
     return result
 
+
+
+def reconstruct_adaptive_participant(
+    passport_value: Any,
+) -> ParticipantInput:
+    """Reconstruct canonical HOTCO input from an Adaptive Cognitive Passport.
+
+    Only genuinely observed raw measurements are treated as raw questionnaire
+    responses. The dense belief matrix is regenerated with the frozen Adaptive
+    Cognitive Passport estimator, so estimated beliefs are never inverted into
+    fabricated 1..7 responses.
+    """
+
+    previous = _unwrap_passport(
+        passport_value
+    )
+
+    adaptive_extension = _mapping(
+        previous.get(
+            "adaptive_passport"
+        ),
+        "cognitive_passport.adaptive_passport",
+    )
+
+    if (
+        adaptive_extension.get(
+            "artifact_sha256"
+        )
+        != _RUNTIME.artifact_sha256
+    ):
+        _fail(
+            "Adaptive Passport uses a different "
+            "estimator artifact"
+        )
+
+    if (
+        adaptive_extension.get(
+            "model_version"
+        )
+        != "v1"
+    ):
+        _fail(
+            "Adaptive Passport model_version is not supported"
+        )
+
+    (
+        raw_needs,
+        raw_valences,
+        raw_beliefs,
+    ) = _raw_measurements(
+        previous
+    )
+
+    required_initial_cells = {
+        question["cell_id"]
+        for question in _RUNTIME.select_questions()
+    }
+
+    if not required_initial_cells.issubset(
+        raw_beliefs
+    ):
+        _fail(
+            "Adaptive Passport no longer contains "
+            "all four initial calibration measurements"
+        )
+
+    provenance = _mapping(
+        previous.get(
+            "input_provenance"
+        ),
+        "cognitive_passport.input_provenance",
+    )
+
+    observed_counts = _mapping(
+        provenance.get(
+            "observed_counts"
+        ),
+        (
+            "cognitive_passport.input_provenance."
+            "observed_counts"
+        ),
+    )
+
+    estimated_counts = _mapping(
+        provenance.get(
+            "estimated_counts"
+        ),
+        (
+            "cognitive_passport.input_provenance."
+            "estimated_counts"
+        ),
+    )
+
+    observed_belief_count = _integer(
+        observed_counts.get(
+            "beliefs"
+        ),
+        minimum=4,
+        maximum=44,
+        path=(
+            "cognitive_passport.input_provenance."
+            "observed_counts.beliefs"
+        ),
+    )
+
+    estimated_belief_count = _integer(
+        estimated_counts.get(
+            "beliefs"
+        ),
+        minimum=0,
+        maximum=40,
+        path=(
+            "cognitive_passport.input_provenance."
+            "estimated_counts.beliefs"
+        ),
+    )
+
+    if (
+        observed_belief_count
+        != len(raw_beliefs)
+    ):
+        _fail(
+            "Adaptive Passport observed belief count "
+            "does not match its raw measurements"
+        )
+
+    if (
+        observed_belief_count
+        + estimated_belief_count
+        != 44
+    ):
+        _fail(
+            "Adaptive Passport belief provenance "
+            "must account for all 44 cells"
+        )
+
+    normalized_needs = {
+        need:
+            (
+                raw_needs[need]
+                - 1.0
+            )
+            / 6.0
+        for need in NEEDS
+    }
+
+    normalized_valences = {
+        mode:
+            raw_valences[mode]
+            / 3.0
+        for mode in MODES
+    }
+
+    try:
+        personalized = _RUNTIME.personalize(
+            needs=
+                normalized_needs,
+
+            valences=
+                normalized_valences,
+
+            observed_answers=
+                raw_beliefs,
+
+            answers_are_raw_1_to_7=
+                True,
+
+            # Initial passports contain four observations;
+            # longitudinal revisions may contain more.
+            require_complete_k=
+                False,
+        )
+
+    except AdaptivePassportError as exc:
+        raise AdaptiveProfileUpdateError(
+            str(exc)
+        ) from exc
+
+    resolved_availability = (
+        _availability_from_passport(
+            previous
+        )
+    )
+
+    tolerances = (
+        _tolerances_from_passport(
+            previous
+        )
+    )
+
+    sparse_raw_beliefs: Dict[
+        str,
+        Dict[str, int],
+    ] = {
+        mode: {}
+        for mode in MODES
+    }
+
+    for cell_id, raw_value in (
+        raw_beliefs.items()
+    ):
+        mode, need = cell_id.split(
+            "__",
+            1,
+        )
+
+        sparse_raw_beliefs[
+            mode
+        ][
+            need
+        ] = int(
+            raw_value
+        )
+
+    agent_id = str(
+        previous.get(
+            "agent_id",
+            "",
+        )
+    ).strip()
+
+    if not agent_id:
+        _fail(
+            "Adaptive Passport agent_id is required"
+        )
+
+    return ParticipantInput(
+        agent_id=
+            agent_id,
+
+        raw_needs=
+            dict(
+                raw_needs
+            ),
+
+        raw_beliefs=
+            sparse_raw_beliefs,
+
+        raw_valences=
+            dict(
+                raw_valences
+            ),
+
+        raw_availability=
+            resolved_availability.by_mode,
+
+        availability_provenance=
+            resolved_availability.provenance,
+
+        raw_ranking=
+            None,
+
+        needs=[
+            normalized_needs[
+                need
+            ]
+            for need in NEEDS
+        ],
+
+        beliefs=[
+            [
+                float(
+                    personalized[
+                        "beliefs"
+                    ][
+                        mode
+                    ][
+                        need
+                    ]
+                )
+                for need in NEEDS
+            ]
+            for mode in MODES
+        ],
+
+        valences=[
+            normalized_valences[
+                mode
+            ]
+            for mode in MODES
+        ],
+
+        availability=
+            resolved_availability.vector,
+
+        ranking=
+            None,
+
+        environmental_tolerances=
+            tolerances,
+    )
 
 def prepare_adaptive_profile_update(
     payload: Any,
